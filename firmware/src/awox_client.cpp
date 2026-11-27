@@ -484,6 +484,17 @@ void AwoxClient::sendFrame(const std::vector<uint8_t>& frame, const char* label)
 }
 
 void AwoxClient::handleStatusBlock(const std::vector<uint8_t>& block) {
+  // The decrypted block starts with the sender's mesh address (docs/protocol.md
+  // §8). When we don't know our address yet (auto-detect off or failed), the
+  // status notification is the authoritative source — adopt it, then re-issue
+  // a properly addressed status query.
+  if (block.size() >= 2 && mesh_address_ == 0) {
+    uint16_t learned = static_cast<uint16_t>(block[0] | (block[1] << 8));
+    mesh_address_ = learned;
+    log_i("Learned mesh address 0x%04X from status notification", learned);
+    pending_status_query_at_ms_ = millis() + MIN_WRITE_GAP_MS;
+  }
+
   awox::StateBlock sb;
   if (!awox::parse_state_block(block, mesh_address_, sb)) {
     if (block.size() >= 2) {

@@ -253,15 +253,18 @@ bool detect_mesh_address(const uint8_t* mfg, size_t len, uint16_t& out) {
     }
   }
   const uint8_t* p = mfg + 2;  // payload after the company bytes
-  uint16_t a = le16(p + 13);
-  uint16_t b = le16(p + 15);
-  if (plausible(a)) {
-    out = a;
-    return true;
-  }
-  if (plausible(b)) {
-    out = b;
-    return true;
+  // Observed on real Connect-Z hardware (EBF_RGB_Zm generation): the mesh
+  // address sits at raw[9:11] (before it: a 2-byte header + the reversed MAC
+  // tail). The older n7.h/n7.i generations put it at [13:15] / [15:17] of the
+  // scan-record section. Try the observed one first, then the others.
+  const uint8_t* offsets[] = {p + 7, p + 11, p + 13, p + 9};
+  for (const uint8_t* off : offsets) {
+    if (off + 2 > mfg + len) continue;
+    uint16_t v = le16(off);
+    if (plausible(v)) {
+      out = v;
+      return true;
+    }
   }
   return false;
 }

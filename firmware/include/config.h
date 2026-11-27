@@ -24,14 +24,12 @@
 //                     "1234". Same source as MESH_NAME.
 //
 //  * MESH_ADDRESS   — the lamp's 16-bit mesh address (per device, NOT derived
-//                     from the MAC). Leave 0x0000 to AUTO-DETECT it from the
-//                     lamp's BLE advertisement at boot (recommended — check
-//                     the serial log for "Auto-detected mesh address").
-//                     Two ways to find it manually:
-//                       1. nRF Connect: expand the advertisement manufacturer
-//                          data (company 0x0160) — the mesh address is a u16
-//                          LE near the start of the payload.
-//                       2. AwoX app → device → settings/info screen.
+//                     from the MAC). Leave 0x0000 to auto-detect: the firmware
+//                     parses it from the lamp's advertisement at connect time
+//                     AND learns it from the first status notification (the
+//                     authoritative source — see the serial log). For this
+//                     lamp generation the address also appears at byte
+//                     offset 9..10 of the nRF Connect manufacturer data.
 //
 //  * WIFI_SSID / WIFI_PASSWORD — obvious. 2.4 GHz only (ESP32 limitation).
 //
