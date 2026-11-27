@@ -1,0 +1,64 @@
+// ============================================================================
+//  AwoX / EGLO Connect-Z lamp controller — ESP32 firmware.
+//
+//  firmware/firmware.ino — main sketch: WiFi bring-up, HTTP server loop and
+//  the BLE worker task (awox_client). Protocol details: docs/protocol.md,
+//  build & flash instructions: firmware/README.md.
+//
+//  Configuration lives in include/config.h.
+// ============================================================================
+
+#include <Arduino.h>
+#include <WiFi.h>
+
+#include "include/config.h"
+#include "src/awox_client.h"
+#include "src/awox_state.h"
+#include "src/http_server.h"
+
+// ---------------------------------------------------------------------------
+// WiFi station mode with auto-reconnect. 2.4 GHz only (ESP32 limitation).
+// ---------------------------------------------------------------------------
+static void wifi_begin() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);  // responsiveness matters more than power here
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  unsigned long start = millis();
+  log_i("Connecting to WiFi '%s'", WIFI_SSID);
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
+    delay(250);
+    Serial.print('.');
+  }
+  Serial.println();
+  if (WiFi.status() == WL_CONNECTED) {
+    log_i("WiFi connected, IP: %s", WiFi.localIP().toString().c_str());
+  } else {
+    log_w("WiFi not connected yet; will keep retrying in background");
+  }
+
+  // NTP so the best-effort clock sync after BLE auth has a valid time.
+  configTime(TZ_OFFSET_SEC, 0, NTP_SERVER);
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(200);
+  log_i("AwoX Connect-Z controller starting");
+
+  wifi_begin();
+
+  // BLE worker: connects, authenticates, keeps the session alive and executes
+  // the command queue. Non-blocking.
+  g_awox_client.begin();
+
+  // REST API (loop() below services it).
+  http_server_begin();
+}
+
+void loop() {
+  http_server_loop();
+  // Small delay to feed the WiFi stack; the BLE worker runs on core 0.
+  delay(2);
+}

@@ -26,11 +26,12 @@ All credentials are compile-time constants in `firmware/include/config.h`:
 
 | Method & path | Description |
 |---|---|
-| `GET /api/status` | full current state as JSON (`on`, `brightness`, `color_hue`, `color_saturation`, `white_temperature`, `connection`) |
+| `GET /api/status` | full current state as JSON (`on`, `brightness`, `color_hue`, `color_saturation`, `white_temperature`, `mode`, `connection`) |
 | `POST /api/power` | `{"on": true}` |
 | `POST /api/brightness` | `{"percent": 0-100}` |
 | `POST /api/color` | `{"hue": 0-360, "saturation": 0-100}` |
 | `POST /api/white_temperature` | `{"mireds": 153-454}` or `{"percent": 0-100}` |
+| `POST /api/candle` | `{"level": 0-100}` (optional feature) |
 | `POST /api/refresh` | force a status query |
 
 ## Development shell
