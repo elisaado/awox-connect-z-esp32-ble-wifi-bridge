@@ -231,4 +231,39 @@ bool parse_state_block(const std::vector<uint8_t>& block, uint16_t expected_addr
   return true;
 }
 
+bool detect_mesh_address(const uint8_t* mfg, size_t len, uint16_t& out) {
+  // The mesh address sits in the advertisement manufacturer data (company
+  // 0x0160 — NimBLE's getManufacturerData() includes those 2 bytes). The app
+  // knows several generations of layouts (n7.a legacy 29-byte rebuild with
+  // the address LE at raw[11:13]; the newer scan-record sections with it at
+  // [13:15] or [15:17] of the payload after the company bytes). Try each in
+  // order and take the first plausible value; the caller logs the raw bytes
+  // so a wrong pick is visible and MESH_ADDRESS can be hardcoded instead.
+  if (mfg == nullptr || len < 17) return false;
+  auto le16 = [](const uint8_t* p) {
+    return static_cast<uint16_t>(p[0] | (p[1] << 8));
+  };
+  auto plausible = [](uint16_t v) { return v != 0 && v < 0xFF00; };
+
+  if (len >= 13 && mfg[0] == 0x60 && mfg[1] == 0x01) {
+    uint16_t v = le16(mfg + 11);  // legacy layout (raw includes company id)
+    if (plausible(v)) {
+      out = v;
+      return true;
+    }
+  }
+  const uint8_t* p = mfg + 2;  // payload after the company bytes
+  uint16_t a = le16(p + 13);
+  uint16_t b = le16(p + 15);
+  if (plausible(a)) {
+    out = a;
+    return true;
+  }
+  if (plausible(b)) {
+    out = b;
+    return true;
+  }
+  return false;
+}
+
 }  // namespace awox

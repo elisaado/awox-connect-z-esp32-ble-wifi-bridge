@@ -119,6 +119,7 @@ struct StateBlock {
 // Extract StateBlock from a decrypted block D (must be >= 18 bytes).
 bool parse_state_block(const std::vector<uint8_t>& block, uint16_t expected_addr,
                        StateBlock& out);
+bool detect_mesh_address(const uint8_t* mfg, size_t len, uint16_t& out);
 
 // --- unit conversions (percent <-> native ranges) ---------------------------
 inline uint8_t brightness_to_native(int percent) {

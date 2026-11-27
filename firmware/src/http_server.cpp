@@ -107,7 +107,8 @@ void handleStatus() {
            st.connected ? "true" : "false",
            st.authenticated ? "true" : "false",
            st.on ? "true" : "false", st.brightness, st.color_hue,
-           st.color_saturation, st.white_temperature, mode, MESH_ADDRESS,
+           st.color_saturation, st.white_temperature, mode,
+           g_awox_client.meshAddress(),
            st.last_update_ms, millis(), WiFi.RSSI(),
            WiFi.localIP().toString().c_str());
   sendJson(200, buf);

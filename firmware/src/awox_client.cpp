@@ -74,6 +74,8 @@ void AwoxClient::begin() {
 
   g_lamp_state.begin();
 
+  mesh_address_ = MESH_ADDRESS;
+
   NimBLEDevice::init("awox-esp32-ctrl");
   // The app requests MTU 64 after auth; frames fit MTU 23 but bigger is
   // friendlier for the time_with_timezone frame. Best effort.
@@ -166,6 +168,13 @@ void AwoxClient::run() {
 bool AwoxClient::connectAndAuthenticate() {
   NimBLEAddress addr(LAMP_MAC, 0 /* BLE_ADDR_PUBLIC */);
 
+  if (mesh_address_ == 0) {
+    // Unknown mesh address: the lamp advertises it (docs/protocol.md §9).
+    // Scan briefly and parse it before connecting; commands are addressed to
+    // it, so without it nothing works.
+    detectMeshAddress();
+  }
+
   if (!client_) {
     client_ = NimBLEDevice::createClient();
     if (!client_) {
@@ -237,9 +246,24 @@ bool AwoxClient::connectAndAuthenticate() {
   // status query wait out the §5 gap via sendFrame()/waitForWriteGap().
   last_write_ms_ = millis();
 
-  // The lamp answers on 1914 with 0x0D | response_random (ok) or 0x0E (fail).
-  if (xSemaphoreTake(static_cast<SemaphoreHandle_t>(auth_sem_), pdMS_TO_TICKS(8000)) != pdTRUE) {
-    log_e("Auth timeout");
+  // The lamp answers with 0x0D | response_random (ok) or 0x0E (rejected).
+  // Connect-Z firmwares expose …1914 WITHOUT a CCCD, so the response arrives
+  // as a READ RESULT, not a notification — the app writes the auth packet and
+  // immediately queues a read of …1914 (g9.j.q() + onCharacteristicRead()).
+  // Poll-read here; a notification is still handled by notifyCallback() as a
+  // fallback for firmwares that do send one.
+  unsigned long deadline = millis() + 8000;
+  while (!auth_ok_ && !auth_failed_ && static_cast<long>(millis() - deadline) < 0) {
+    NimBLEAttValue v = ch_pair_->readValue();
+    if (v.size() > 0) {
+      handleAuthResponse(reinterpret_cast<const uint8_t*>(v.data()), v.size());
+    }
+    if (!auth_ok_ && !auth_failed_) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+    }
+  }
+  if (!auth_ok_ && !auth_failed_) {
+    log_e("Auth timeout (no response to the auth read) — is the lamp a Connect-Z model?");
     client_->disconnect();
     return false;
   }
@@ -249,10 +273,9 @@ bool AwoxClient::connectAndAuthenticate() {
     return false;
   }
 
-  // session_key_ was already derived inside notifyCallback() (before
-  // auth_ok_ was set / the semaphore given), so status notifications can
-  // never be decrypted with a stale or zeroed key.
-  log_i("Authenticated");
+  // session_key_ was derived inside handleAuthResponse() (before auth_ok_ was
+  // set), so status notifications can never be decrypted with a stale key.
+  log_i("Authenticated (mesh address 0x%04X)", mesh_address_);
 
   g_lamp_state.set_connected(true, true);
 
@@ -274,6 +297,60 @@ void AwoxClient::tryTimeSync() {
   if (now < 1600000000) return;
   sendTimeSync();
   time_synced_ = true;
+}
+
+void AwoxClient::detectMeshAddress() {
+  NimBLEScan* scan = NimBLEDevice::getScan();
+  if (scan == nullptr) {
+    log_e("Mesh address auto-detect: no scanner");
+    return;
+  }
+  scan->setActiveScan(false);
+  scan->setDuplicateFilter(false);
+  if (!scan->start(3000, false, true)) {  // blocking in NimBLE 2.x
+    log_e("Mesh address auto-detect: scan failed");
+    return;
+  }
+  NimBLEScanResults results = scan->getResults();
+  const NimBLEAdvertisedDevice* dev =
+      results.getDevice(NimBLEAddress(LAMP_MAC, 0 /* BLE_ADDR_PUBLIC */));
+  if (dev == nullptr) {
+    log_e("Mesh address auto-detect: lamp %s not seen advertising in 3s", LAMP_MAC);
+    return;
+  }
+  std::string mfg = dev->getManufacturerData(0);
+  {
+    // Hex log so a wrong auto-pick can be debugged against the raw bytes.
+    char hex[3 * 32 + 1] = {0};
+    size_t n = mfg.size() < 32 ? mfg.size() : 32;
+    for (size_t i = 0; i < n; ++i) {
+      snprintf(hex + 3 * i, sizeof(hex) - 3 * i, "%02X ",
+               static_cast<unsigned char>(mfg[i]));
+    }
+    log_i("Advertisement from %s: %u bytes mfg data: %s", LAMP_MAC,
+          static_cast<unsigned>(mfg.size()), hex);
+  }
+  uint16_t detected = 0;
+  if (awox::detect_mesh_address(reinterpret_cast<const uint8_t*>(mfg.data()),
+                                mfg.size(), detected)) {
+    mesh_address_ = detected;
+    log_i("Auto-detected mesh address 0x%04X", detected);
+  } else {
+    log_e("Mesh address auto-detect failed — set MESH_ADDRESS in include/config.h");
+  }
+}
+
+void AwoxClient::handleAuthResponse(const uint8_t* data, size_t len) {
+  if (len >= 9 && data[0] == awox::AUTH_OK) {
+    memcpy(response_random_, data + 1, 8);
+    awox::compute_session_key(MESH_NAME, MESH_PASSWORD, session_random_,
+                              response_random_, session_key_);
+    auth_ok_ = true;
+  } else if (len >= 1 && data[0] == awox::AUTH_REJECTED) {
+    log_e("Auth rejected (0x0E) — check MESH_NAME/MESH_PASSWORD");
+    auth_ok_ = false;
+    auth_failed_ = true;
+  }
 }
 
 void AwoxClient::pumpQueue() {
@@ -310,7 +387,7 @@ void AwoxClient::sendCommand(const LampCommand& cmd) {
     case CmdType::Power: {
       // Cluster 0x0006, payload [0x01] on / [0x00] off.
       const uint8_t on = cmd.p1 ? 0x01 : 0x00;
-      frame = awox::build_control_frame(MESH_ADDRESS, kClusterOnOff, &on, 1,
+      frame = awox::build_control_frame(mesh_address_, kClusterOnOff, &on, 1,
                                         session_key_);
       g_lamp_state.set_power(cmd.p1 != 0);
       break;
@@ -319,7 +396,7 @@ void AwoxClient::sendCommand(const LampCommand& cmd) {
       // Cluster 0x0008, [0x04][value 2-254][0x02][0x00][0x00][0x00][0x00]
       const uint8_t v = awox::brightness_to_native(cmd.p1);
       const uint8_t payload[] = {0x04, v, 0x02, 0x00, 0x00, 0x00, 0x00};
-      frame = awox::build_control_frame(MESH_ADDRESS, kClusterLevel, payload,
+      frame = awox::build_control_frame(mesh_address_, kClusterLevel, payload,
                                         sizeof(payload), session_key_);
       g_lamp_state.set_brightness(cmd.p1);
       break;
@@ -329,7 +406,7 @@ void AwoxClient::sendCommand(const LampCommand& cmd) {
       const uint8_t hue = awox::hue_deg_to_native(cmd.p1);
       const uint8_t sat = awox::saturation_to_native(cmd.p2);
       const uint8_t payload[] = {0x06, hue, sat, 0x02, 0x00};
-      frame = awox::build_control_frame(MESH_ADDRESS, kClusterColour, payload,
+      frame = awox::build_control_frame(mesh_address_, kClusterColour, payload,
                                         sizeof(payload), session_key_);
       g_lamp_state.set_color(cmd.p1, cmd.p2);
       g_lamp_state.set_mode(LampMode::Colour);
@@ -340,7 +417,7 @@ void AwoxClient::sendCommand(const LampCommand& cmd) {
       const uint16_t m = static_cast<uint16_t>(cmd.p1);
       const uint8_t payload[] = {0x0A, static_cast<uint8_t>(m & 0xFF),
                                  static_cast<uint8_t>(m >> 8), 0x02, 0x00};
-      frame = awox::build_control_frame(MESH_ADDRESS, kClusterColour, payload,
+      frame = awox::build_control_frame(mesh_address_, kClusterColour, payload,
                                         sizeof(payload), session_key_);
       g_lamp_state.set_mireds(cmd.p1);
       g_lamp_state.set_mode(LampMode::White);
@@ -350,7 +427,7 @@ void AwoxClient::sendCommand(const LampCommand& cmd) {
       // Cluster 0x0008, [0x10][level 2-254][0x01]
       const uint8_t v = awox::brightness_to_native(cmd.p1);
       const uint8_t payload[] = {0x10, v, 0x01};
-      frame = awox::build_control_frame(MESH_ADDRESS, kClusterLevel, payload,
+      frame = awox::build_control_frame(mesh_address_, kClusterLevel, payload,
                                         sizeof(payload), session_key_);
       g_lamp_state.set_mode(LampMode::Candle);
       break;
@@ -367,7 +444,7 @@ void AwoxClient::sendCommand(const LampCommand& cmd) {
 void AwoxClient::sendStatusQuery() {
   if (!connected_ || !auth_ok_) return;
   // Query frame, opcode 0x0A, payload = mesh address LE.
-  sendFrame(awox::build_status_query(MESH_ADDRESS, session_key_), "status query");
+  sendFrame(awox::build_status_query(mesh_address_, session_key_), "status query");
 }
 
 void AwoxClient::sendTimeSync() {
@@ -408,8 +485,11 @@ void AwoxClient::sendFrame(const std::vector<uint8_t>& frame, const char* label)
 
 void AwoxClient::handleStatusBlock(const std::vector<uint8_t>& block) {
   awox::StateBlock sb;
-  if (!awox::parse_state_block(block, MESH_ADDRESS, sb)) {
-    log_d("Status block for other address ignored");
+  if (!awox::parse_state_block(block, mesh_address_, sb)) {
+    if (block.size() >= 2) {
+      log_i("Status block for other address 0x%04X ignored (ours 0x%04X)",
+            block[0] | (block[1] << 8), mesh_address_);
+    }
     return;
   }
   // flags: bit0 = on/off, bit1 = colour mode, bit2 = sequence, bit4 = candle.
@@ -444,24 +524,9 @@ void AwoxClient::notifyCallback(NimBLERemoteCharacteristic* ch, uint8_t* data,
 
   const NimBLEUUID pairUuid(kPairUuid);
   if (ch->getUUID() == pairUuid) {
-    // 0x0D | response_random(8) → success; 0x0E → credentials rejected.
-    if (len >= 9 && data[0] == awox::AUTH_OK) {
-      memcpy(self->response_random_, data + 1, 8);
-      // Derive the session key HERE, before setting auth_ok_ / giving the
-      // semaphore: otherwise a 1911 notification arriving in the window
-      // before the worker wakes would be decrypted with a zeroed key.
-      // The semaphore give/take pairs with the worker's take, publishing
-      // the key write (docs/protocol.md §5 step 5).
-      awox::compute_session_key(MESH_NAME, MESH_PASSWORD, self->session_random_,
-                                self->response_random_, self->session_key_);
-      self->auth_ok_ = true;
-      xSemaphoreGive(static_cast<SemaphoreHandle_t>(self->auth_sem_));
-    } else if (len >= 1 && data[0] == awox::AUTH_REJECTED) {
-      log_e("Auth rejected (0x0E)");
-      self->auth_ok_ = false;
-      self->auth_failed_ = true;
-      xSemaphoreGive(static_cast<SemaphoreHandle_t>(self->auth_sem_));
-    }
+    // Fallback path: some firmwares notify 0x0D/0x0E on …1914 (most deliver
+    // the response as a read result — see connectAndAuthenticate()).
+    self->handleAuthResponse(data, len);
     return;
   }
 

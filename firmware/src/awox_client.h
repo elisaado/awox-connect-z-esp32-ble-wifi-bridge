@@ -43,6 +43,7 @@ class AwoxClient {
   bool enqueue(const LampCommand& cmd);
 
   bool isConnected() const { return connected_; }
+  uint16_t meshAddress() const { return mesh_address_; }
 
   // Called by the NimBLE client-callbacks shim from the host task.
   void clientDisconnectHandler(NimBLEClient* /*client*/, int /*reason*/);
@@ -50,6 +51,8 @@ class AwoxClient {
  private:
   void run();
   bool connectAndAuthenticate();
+  void detectMeshAddress();
+  void handleAuthResponse(const uint8_t* data, size_t len);
   void pumpQueue();
   void sendCommand(const LampCommand& cmd);
   void waitForWriteGap();
@@ -73,6 +76,10 @@ class AwoxClient {
   void* task_ = nullptr;                             // TaskHandle_t
   void* queue_mutex_ = nullptr;                      // protects command_queue_
   void* auth_sem_ = nullptr;                         // auth response handshake
+
+  // 16-bit mesh address; 0 = auto-detect from the advertisement at connect
+  // time (see config.h MESH_ADDRESS and docs/protocol.md §9).
+  uint16_t mesh_address_ = 0;
 
   std::vector<LampCommand> command_queue_;
 
