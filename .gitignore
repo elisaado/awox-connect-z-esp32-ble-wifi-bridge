@@ -1,0 +1,9 @@
+# build artifacts & decompiled APK (do not commit)
+apk/
+firmware/build/
+**/build/
+*.elf
+*.bin
+*.hex
+arduino/
+~/*
