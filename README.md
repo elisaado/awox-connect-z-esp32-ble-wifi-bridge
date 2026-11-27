@@ -1,4 +1,18 @@
-# awox-ble-esp32-B
+# Awox Connect-Z BLE WiFi Bridge
+
+## Vibecode disclaimer
+
+Everything in this repository has been produced by a Large Language Model. It was tasked with reverse engineering the protocol to control the Awox Connect-Z lamps, as these lamps do not work using existing projects targeting older Awox models. Afterwards, it was tasked with creating firmware for the ESP32 to be able to control the lamp over WiFi.
+
+The produced firmware went through multiple cycles of debugging and testing by me, reporting the issues back to the model. The result is a fully working firmware for ESP32's that is able to fully control a Connect-Z series lamp.
+
+Now, the following disclaimer from the MIT license applies (this does not mean this repository is MIT licensed!):
+
+```
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## What is this?
 
 ESP32 firmware + protocol documentation for controlling **AwoX / EGLO Connect-Z** lamps
 directly over BLE (no cloud, no vendor app).
