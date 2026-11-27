@@ -17,6 +17,19 @@
 #include "src/http_server.h"
 
 // ---------------------------------------------------------------------------
+// arduino-esp32 core >= 3.x frees the BT controller memory during initArduino()
+// unless a BLE library claims it (core 4.x: `bleInUse()`, older cores:
+// `btInUse()`). NimBLE-Arduino predates the 4.x hook, so without this override
+// esp_bt_controller_init() fails with ESP_ERR_INVALID_STATE (259) and the NPL
+// port asserts — see docs/firmware-review.md and the crash log it fixed.
+// An extra strong symbol for a hook that does not exist is harmless.
+// ---------------------------------------------------------------------------
+extern "C" bool bleInUse(void) { return true; }
+#if defined(ESP_ARDUINO_VERSION) && ESP_ARDUINO_VERSION < ESP_ARDUINO_VERSION_VAL(4, 0, 0)
+extern "C" bool btInUse(void) { return true; }
+#endif
+
+// ---------------------------------------------------------------------------
 // WiFi station mode with auto-reconnect. 2.4 GHz only (ESP32 limitation).
 //
 // NOTE: do NOT call WiFi.setSleep(false) in this sketch. With software

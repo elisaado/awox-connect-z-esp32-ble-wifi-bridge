@@ -126,14 +126,23 @@ curl -s -X POST http://esp32.local/api/white_temperature -d '{"mireds":370}'
 
 ## WiFi + BLE coexistence (important)
 
-On the classic ESP32, BLE must be initialised **before** the WiFi stack is
-started, and `WiFi.setSleep(false)` must **not** be used. With software
-coexistence the WiFi modem sleep has to stay enabled (default
-`WIFI_PS_MIN_MODEM`); calling `WiFi.setSleep(false)` before `NimBLEDevice::init()`
-makes `esp_bt_controller_init()` fail (`err=259`) and the NPL port assert —
-see h2zero/NimBLE-Arduino#437. `setup()` therefore calls
-`g_awox_client.begin()` before `wifi_begin()`, and the lamp clock sync is
-deferred until NTP has a valid time (it is retried in the service loop).
+Two arduino-esp32 core behaviours must be respected — both caused real boot
+crashes during development:
+
+1. **BT controller memory**: cores >= 3.x free the BT controller memory during
+   `initArduino()` unless a BLE library claims it (`bleInUse()` on core 4.x,
+   `btInUse()` on older cores). NimBLE-Arduino predates the 4.x hook, so
+   `firmware.ino` defines a strong `bleInUse()` override. Without it,
+   `esp_bt_controller_init()` fails with `ESP_ERR_INVALID_STATE` (259) and the
+   NPL port asserts → reboot loop.
+2. **Init order & modem sleep**: `setup()` starts BLE before WiFi, and
+   `WiFi.setSleep(false)` must **not** be used. With software coexistence the
+   WiFi modem sleep has to stay enabled (default `WIFI_PS_MIN_MODEM`);
+   disabling it before NimBLE init also makes
+   `esp_bt_controller_init()` fail — see h2zero/NimBLE-Arduino#437.
+
+Because BLE comes up before WiFi/NTP, the lamp clock sync is deferred until
+NTP has a valid time (retried in the service loop, sent once per session).
 
 ## Host-side tests
 

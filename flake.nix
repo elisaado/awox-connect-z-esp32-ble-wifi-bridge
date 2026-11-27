@@ -25,6 +25,7 @@
             jadx # includes gui too
             python3       # helper scripts
             python3Packages.capstone
+            python3Packages.pyelftools
             unzip
 
             # ESP32 firmware toolchain
