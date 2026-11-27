@@ -56,6 +56,7 @@ class AwoxClient {
   void sendFrame(const std::vector<uint8_t>& frame, const char* label);
   void sendStatusQuery();
   void sendTimeSync();
+  void tryTimeSync();
   void handleStatusBlock(const std::vector<uint8_t>& block);
 
   // ---- NimBLE glue (static callbacks forward to the singleton) -------------
@@ -82,6 +83,7 @@ class AwoxClient {
   volatile bool connected_ = false;
   volatile bool auth_ok_ = false;
   volatile bool auth_failed_ = false;
+  volatile bool time_synced_ = false;  // lamp clock set this session
   unsigned long last_write_ms_ = 0;
   unsigned long last_poll_ms_ = 0;
   // Timestamp (millis()) when a follow-up status query is due after a command

@@ -134,6 +134,10 @@ void AwoxClient::run() {
     while (connected_ && client_ && client_->isConnected()) {
       pumpQueue();
 
+      // Lamp clock sync once NTP has a valid time (harmless after the first
+      // success; the flag is reset on every reconnect).
+      tryTimeSync();
+
       // Follow-up status query scheduled by pumpQueue() (>=120 ms after the
       // command write; sendFrame() enforces the exact gap, docs/protocol.md
       // §5). Keeps /api/status converging even if the lamp's push is lost.
@@ -220,6 +224,7 @@ bool AwoxClient::connectAndAuthenticate() {
 
   auth_ok_ = false;
   auth_failed_ = false;
+  time_synced_ = false;
   xSemaphoreTake(static_cast<SemaphoreHandle_t>(auth_sem_), 0);  // drain
 
   log_i("Authenticating (mesh '%s') ...", MESH_NAME);
@@ -251,13 +256,24 @@ bool AwoxClient::connectAndAuthenticate() {
 
   g_lamp_state.set_connected(true, true);
 
-  // Best-effort clock sync (needed only for schedules), then a status query
-  // so /api/status is populated immediately. Both are writes: sendFrame()
-  // blocks until the >=120 ms gap since the auth write has elapsed (§5).
-  sendTimeSync();
+  // Best-effort clock sync (needed only for schedules; retried from the
+  // service loop until NTP has a valid clock, since BLE now comes up before
+  // WiFi), then a status query so /api/status is populated immediately. Both
+  // are writes: sendFrame() blocks until the >=120 ms gap since the auth
+  // write has elapsed (§5).
+  tryTimeSync();
   sendStatusQuery();
   last_poll_ms_ = millis();
   return true;
+}
+
+void AwoxClient::tryTimeSync() {
+  if (time_synced_) return;
+  // sendTimeSync() itself skips while NTP has no valid clock.
+  time_t now = time(nullptr);
+  if (now < 1600000000) return;
+  sendTimeSync();
+  time_synced_ = true;
 }
 
 void AwoxClient::pumpQueue() {

@@ -124,6 +124,17 @@ curl -s -X POST http://esp32.local/api/white_temperature -d '{"mireds":370}'
 * The first ~20 s after boot may show `WiFi not connected yet` if DHCP is slow;
   WiFi auto-reconnects in the background.
 
+## WiFi + BLE coexistence (important)
+
+On the classic ESP32, BLE must be initialised **before** the WiFi stack is
+started, and `WiFi.setSleep(false)` must **not** be used. With software
+coexistence the WiFi modem sleep has to stay enabled (default
+`WIFI_PS_MIN_MODEM`); calling `WiFi.setSleep(false)` before `NimBLEDevice::init()`
+makes `esp_bt_controller_init()` fail (`err=259`) and the NPL port assert —
+see h2zero/NimBLE-Arduino#437. `setup()` therefore calls
+`g_awox_client.begin()` before `wifi_begin()`, and the lamp clock sync is
+deferred until NTP has a valid time (it is retried in the service loop).
+
 ## Host-side tests
 
 `test/` contains a small harness that exercises the frame builders on the host

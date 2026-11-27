@@ -18,10 +18,15 @@
 
 // ---------------------------------------------------------------------------
 // WiFi station mode with auto-reconnect. 2.4 GHz only (ESP32 limitation).
+//
+// NOTE: do NOT call WiFi.setSleep(false) in this sketch. With software
+// coexistence (WiFi + BLE on the classic ESP32) the WiFi modem sleep must
+// stay enabled; disabling it before NimBLE init makes esp_bt_controller_init
+// fail (err 259 / coex assert) — h2zero/NimBLE-Arduino#437. The default
+// WIFI_PS_MIN_MODEM is required and costs only a little latency.
 // ---------------------------------------------------------------------------
 static void wifi_begin() {
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // responsiveness matters more than power here
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
@@ -50,11 +55,14 @@ void setup() {
   delay(200);
   log_i("AwoX Connect-Z controller starting");
 
-  wifi_begin();
-
-  // BLE worker: connects, authenticates, keeps the session alive and executes
-  // the command queue. Non-blocking.
+  // BLE must be initialised BEFORE WiFi: with software coexistence on the
+  // classic ESP32, esp_bt_controller_init() fails when the WiFi stack is
+  // already up with modem sleep disabled (see note in wifi_begin() and
+  // h2zero/NimBLE-Arduino#437). The BLE worker connects to the lamp on its
+  // own; the time sync is deferred until NTP has a valid clock.
   g_awox_client.begin();
+
+  wifi_begin();
 
   // REST API (loop() below services it).
   http_server_begin();
