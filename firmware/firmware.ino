@@ -39,7 +39,10 @@ static void wifi_begin() {
   }
 
   // NTP so the best-effort clock sync after BLE auth has a valid time.
-  configTime(TZ_OFFSET_SEC, 0, NTP_SERVER);
+  // Offset 0 on purpose: time() must return UTC — TZ_OFFSET_SEC is passed to
+  // the lamp in the 0x30 time-sync frame only (§7.1), which applies it itself.
+  // Passing it here too would double-apply it and shift the lamp's schedules.
+  configTime(0, 0, NTP_SERVER);
 }
 
 void setup() {

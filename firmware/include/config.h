@@ -48,8 +48,9 @@
 #define HTTP_PORT      80
 
 // --- Time sync (best effort, sent after authentication) ---------------------
-// The firmware NTP-syncs, then tells the lamp the clock (needed only for
-// schedules, harmless otherwise). Leave 0 for pure UTC.
+// The firmware NTP-syncs in UTC, then tells the lamp the clock (needed only
+// for schedules, harmless otherwise). TZ_OFFSET_SEC is handed to the lamp as
+// its own UTC offset in the 0x30 frame — do not expect local time on the ESP32.
 #define NTP_SERVER     "pool.ntp.org"
 #define TZ_OFFSET_SEC  0                    // your UTC offset in seconds
 

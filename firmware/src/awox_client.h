@@ -52,6 +52,7 @@ class AwoxClient {
   bool connectAndAuthenticate();
   void pumpQueue();
   void sendCommand(const LampCommand& cmd);
+  void waitForWriteGap();
   void sendFrame(const std::vector<uint8_t>& frame, const char* label);
   void sendStatusQuery();
   void sendTimeSync();
@@ -83,6 +84,9 @@ class AwoxClient {
   volatile bool auth_failed_ = false;
   unsigned long last_write_ms_ = 0;
   unsigned long last_poll_ms_ = 0;
+  // Timestamp (millis()) when a follow-up status query is due after a command
+  // write; 0 = none pending. See pumpQueue() and docs/protocol.md §5.
+  volatile unsigned long pending_status_query_at_ms_ = 0;
 };
 
 // Global client instance (defined in awox_client.cpp); the HTTP handlers and

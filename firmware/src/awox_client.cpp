@@ -134,6 +134,16 @@ void AwoxClient::run() {
     while (connected_ && client_ && client_->isConnected()) {
       pumpQueue();
 
+      // Follow-up status query scheduled by pumpQueue() (>=120 ms after the
+      // command write; sendFrame() enforces the exact gap, docs/protocol.md
+      // §5). Keeps /api/status converging even if the lamp's push is lost.
+      if (pending_status_query_at_ms_ != 0 &&
+          static_cast<long>(millis() - pending_status_query_at_ms_) >= 0) {
+        pending_status_query_at_ms_ = 0;
+        sendStatusQuery();
+        last_poll_ms_ = millis();
+      }
+
       unsigned long now = millis();
       if (now - last_poll_ms_ > STATUS_POLL_MS) {
         sendStatusQuery();  // doubles as keep-alive (no dedicated heartbeat)
@@ -195,7 +205,13 @@ bool AwoxClient::connectAndAuthenticate() {
     client_->disconnect();
     return false;
   }
-  ch_pair_->subscribe(true, &AwoxClient::notifyCallback, true);
+  if (!ch_pair_->subscribe(true, &AwoxClient::notifyCallback, true)) {
+    // Without 1914 notifications the auth response is never seen and every
+    // attempt would time out — bail out with the root cause instead.
+    log_e("Subscribe to 1914 failed");
+    client_->disconnect();
+    return false;
+  }
 
   // --- authentication ------------------------------------------------------
   fill_random(session_random_, sizeof(session_random_));
@@ -212,6 +228,9 @@ bool AwoxClient::connectAndAuthenticate() {
     client_->disconnect();
     return false;
   }
+  // The auth write is a write too — stamp it so the post-auth time sync and
+  // status query wait out the §5 gap via sendFrame()/waitForWriteGap().
+  last_write_ms_ = millis();
 
   // The lamp answers on 1914 with 0x0D | response_random (ok) or 0x0E (fail).
   if (xSemaphoreTake(static_cast<SemaphoreHandle_t>(auth_sem_), pdMS_TO_TICKS(8000)) != pdTRUE) {
@@ -225,14 +244,16 @@ bool AwoxClient::connectAndAuthenticate() {
     return false;
   }
 
-  awox::compute_session_key(MESH_NAME, MESH_PASSWORD, session_random_,
-                            response_random_, session_key_);
+  // session_key_ was already derived inside notifyCallback() (before
+  // auth_ok_ was set / the semaphore given), so status notifications can
+  // never be decrypted with a stale or zeroed key.
   log_i("Authenticated");
 
   g_lamp_state.set_connected(true, true);
 
   // Best-effort clock sync (needed only for schedules), then a status query
-  // so /api/status is populated immediately.
+  // so /api/status is populated immediately. Both are writes: sendFrame()
+  // blocks until the >=120 ms gap since the auth write has elapsed (§5).
   sendTimeSync();
   sendStatusQuery();
   last_poll_ms_ = millis();
@@ -253,16 +274,13 @@ void AwoxClient::pumpQueue() {
   if (!have) return;
 
   sendCommand(cmd);
-  last_write_ms_ = millis();
 
   // After a command the lamp pushes a status notification; we also ask for one
-  // explicitly (>=120 ms later) so /api/status converges even if the push is
-  // lost. The status query itself is a write and also honours the 120 ms gap.
-  if (cmd.type != CmdType::Refresh &&
-      millis() - last_write_ms_ >= MIN_WRITE_GAP_MS) {
-    sendStatusQuery();
-    last_poll_ms_ = millis();
-    last_write_ms_ = millis();
+  // explicitly so /api/status converges even if the push is lost. The query is
+  // a write too, so schedule it >=120 ms out — sendFrame() enforces the exact
+  // gap when it fires (docs/protocol.md §5).
+  if (cmd.type != CmdType::Refresh) {
+    pending_status_query_at_ms_ = millis() + MIN_WRITE_GAP_MS;
   }
 }
 
@@ -338,6 +356,9 @@ void AwoxClient::sendStatusQuery() {
 
 void AwoxClient::sendTimeSync() {
   // Query opcode 0x30: u32 seconds since 2000-01-01 UTC + i32 UTC offset.
+  // configTime() is called with offset 0 (firmware.ino), so time() already
+  // returns true UTC; the lamp applies TZ_OFFSET_SEC itself (§7.1) — never
+  // send local time here or the offset would be applied twice.
   time_t now = time(nullptr);
   if (now < 1600000000) {  // NTP not synced yet — skip silently
     return;
@@ -347,10 +368,24 @@ void AwoxClient::sendTimeSync() {
             "time sync");
 }
 
+void AwoxClient::waitForWriteGap() {
+  // §5: >=120 ms between two writes — the lamp silently drops writes that
+  // arrive faster. Block the worker task until the gap since the last write
+  // (of ANY kind: commands, queries, auth) has elapsed.
+  while (millis() - last_write_ms_ < MIN_WRITE_GAP_MS) {
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
+
 void AwoxClient::sendFrame(const std::vector<uint8_t>& frame, const char* label) {
   if (!ch_write_) return;
-  // write-with-response per protocol; >=120 ms spacing is enforced by pumpQueue.
+  // Enforce the §5 write spacing centrally: wait out the gap, then stamp it
+  // after the write so every writer (auth, time sync, queries, commands) is
+  // spaced >=120 ms apart.
+  waitForWriteGap();
+  // write-with-response per protocol.
   bool ok = ch_write_->writeValue(frame.data(), frame.size(), true);
+  last_write_ms_ = millis();
   log_i("write %s (%u bytes): %s", label, static_cast<unsigned>(frame.size()),
         ok ? "ok" : "FAIL");
 }
@@ -396,6 +431,13 @@ void AwoxClient::notifyCallback(NimBLERemoteCharacteristic* ch, uint8_t* data,
     // 0x0D | response_random(8) → success; 0x0E → credentials rejected.
     if (len >= 9 && data[0] == awox::AUTH_OK) {
       memcpy(self->response_random_, data + 1, 8);
+      // Derive the session key HERE, before setting auth_ok_ / giving the
+      // semaphore: otherwise a 1911 notification arriving in the window
+      // before the worker wakes would be decrypted with a zeroed key.
+      // The semaphore give/take pairs with the worker's take, publishing
+      // the key write (docs/protocol.md §5 step 5).
+      awox::compute_session_key(MESH_NAME, MESH_PASSWORD, self->session_random_,
+                                self->response_random_, self->session_key_);
       self->auth_ok_ = true;
       xSemaphoreGive(static_cast<SemaphoreHandle_t>(self->auth_sem_));
     } else if (len >= 1 && data[0] == awox::AUTH_REJECTED) {
